@@ -106,8 +106,8 @@ class LoggingStatLogger(StatLoggerBase):
 
         # Caching metrics. This cannot be reset.
         # TODO: Make the interval configurable.
-        self.prefix_caching_metrics = CachingMetrics(max_recent_requests=8)
-        self.connector_prefix_caching_metrics = CachingMetrics(max_recent_requests=8)
+        self.prefix_caching_metrics = CachingMetrics(max_recent_requests=4)
+        self.connector_prefix_caching_metrics = CachingMetrics(max_recent_requests=4)
         self.mm_caching_metrics = CachingMetrics()
 
         model_config = self.vllm_config.model_config
