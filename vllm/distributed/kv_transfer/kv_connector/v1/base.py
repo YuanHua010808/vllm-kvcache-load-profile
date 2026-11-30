@@ -485,6 +485,14 @@ class KVConnectorBase_V1(ABC):
         """
         pass
 
+    def get_prefill_cache_hit_details(self, request_id: str) -> tuple[int, bool] | None:
+        """Return the DRAM prefix length and whether the L2 hits are Mooncake's.
+
+        Called after a lookup returns a positive match and before allocation
+        state is passed to the connector. None means attribution is unavailable.
+        """
+        return None
+
     @abstractmethod
     def update_state_after_alloc(
         self, request: "Request", blocks: "KVCacheBlocks", num_external_tokens: int

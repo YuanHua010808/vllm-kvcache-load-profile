@@ -802,6 +802,10 @@ class LMCacheMPConnectorUpstream(KVConnectorBase_V1):
         )
         return need_to_load, need_to_load > 0
 
+    def get_prefill_cache_hit_details(self, request_id: str) -> tuple[int, bool] | None:
+        get_details = getattr(self.scheduler_adapter, "get_lookup_tier_hits", None)
+        return None if get_details is None else get_details(request_id)
+
     def update_state_after_alloc(
         self, request: "Request", blocks: "KVCacheBlocks", num_external_tokens: int
     ):

@@ -399,6 +399,12 @@ class MultiConnector(KVConnectorBase_V1, SupportsHMA):
                 to_return = (toks, load_async)
         return to_return
 
+    def get_prefill_cache_hit_details(self, request_id: str) -> tuple[int, bool] | None:
+        chosen = self._requests_to_connector.get(request_id)
+        if chosen is None:
+            return None
+        return self._connectors[chosen].get_prefill_cache_hit_details(request_id)
+
     def update_state_after_alloc(
         self, request: "Request", blocks: "KVCacheBlocks", num_external_tokens: int
     ):

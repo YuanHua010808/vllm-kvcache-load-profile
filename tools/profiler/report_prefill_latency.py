@@ -32,6 +32,7 @@ WORKER_METRICS = (
     "ai_core",
 )
 MISSING = "—"
+CACHE_HIT_FIELDS = ("hbm_hit_tokens", "dram_hit_tokens", "mooncake_hit_tokens")
 
 
 def ms(ns: int | float | None) -> str:
@@ -261,6 +262,26 @@ def print_report(snapshot: dict[str, Any], details: bool, partial: bool) -> None
             )
             rows.append(("Mean", *(ms(mean(ns)) if ns else MISSING for ns in samples)))
         table(("Request", *REQUEST_COLUMNS), rows)
+        if "cache_hit_tokens" in engine:
+            print("### Prefill cache hits (tokens)\n")
+            hit_rows = [
+                (request_id, first_span(spans, "prefill_total"))
+                for request_id, spans in requests.items()
+            ]
+            hit_rows.append(("Total", engine["cache_hit_tokens"]))
+            table(
+                ("Request", "HBM", "DRAM", "Mooncake"),
+                (
+                    (
+                        label,
+                        *(
+                            MISSING if counts.get(field) is None else counts[field]
+                            for field in CACHE_HIT_FIELDS
+                        ),
+                    )
+                    for label, counts in hit_rows
+                ),
+            )
         print("### Cache lookup (ms)\n")
         print("Call sums cover lookup calls. The span also includes gaps.\n")
         table(

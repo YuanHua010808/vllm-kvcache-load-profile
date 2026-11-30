@@ -5,6 +5,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from socket import gethostname
 from time import monotonic_ns
 from typing import Any, Literal
@@ -42,6 +43,30 @@ class PrefillLatency:
         }
 
 
+_CACHE_HIT_FIELDS = ("hbm_hit_tokens", "dram_hit_tokens", "mooncake_hit_tokens")
+
+
+@dataclass
+class _PrefillCacheHits:
+    hbm_tokens: int
+    valid_prefix_tokens: int
+    external_details: tuple[int, bool] | None
+
+    def counts(self) -> dict[str, int | None]:
+        hbm = min(self.hbm_tokens, self.valid_prefix_tokens)
+        external = self.valid_prefix_tokens - hbm
+        if external == 0:
+            dram, mooncake = 0, 0
+        elif self.external_details is None:
+            dram, mooncake = None, None
+        else:
+            dram_prefix, mooncake_l2 = self.external_details
+            # The external interval begins where the HBM prefix ends.
+            dram = max(0, min(dram_prefix, self.valid_prefix_tokens) - hbm)
+            mooncake = external - dram if mooncake_l2 or dram == external else None
+        return dict(zip(_CACHE_HIT_FIELDS, (hbm, dram, mooncake), strict=True))
+
+
 class SchedulerPrefillLatency(PrefillLatency):
     def __init__(self) -> None:
         super().__init__()
@@ -51,6 +76,7 @@ class SchedulerPrefillLatency(PrefillLatency):
         self.lookup_started: dict[str, int] = {}
         self.load_started: dict[str, int] = {}
         self.first_scheduled: dict[str, int] = {}
+        self._cache_hits: dict[str, _PrefillCacheHits] = {}
 
     def enqueue(self, request_id: str) -> None:
         now = monotonic_ns()
@@ -129,12 +155,34 @@ class SchedulerPrefillLatency(PrefillLatency):
                     lookup["later_result_count"] += 1
                     lookup["later_result_total_ns"] += end - result_start
 
+    def stage_cache_hits(
+        self,
+        request_id: str,
+        hbm_tokens: int,
+        external_tokens: int,
+        external_details: tuple[int, bool] | None,
+    ) -> None:
+        """Stage the first accepted prefix, or a retry after losing all hits."""
+        previous = self._cache_hits.get(request_id)
+        if previous is None or previous.valid_prefix_tokens == 0:
+            self._cache_hits[request_id] = _PrefillCacheHits(
+                hbm_tokens, hbm_tokens + external_tokens, external_details
+            )
+
+    def trim_cache_hits(self, request_id: str, valid_prefix_tokens: int) -> None:
+        """Limit the pending attribution to the prefix still valid for prefill."""
+        if (hits := self._cache_hits.get(request_id)) is not None:
+            hits.valid_prefix_tokens = min(
+                hits.valid_prefix_tokens, valid_prefix_tokens
+            )
+
     def finish(self, request_id: str, result_ready_ns: int | None = None) -> None:
         queued = self.queued.pop(request_id, None)
         self.checked.pop(request_id, None)
         self.lookup_started.pop(request_id, None)
         self.load_started.pop(request_id, None)
         self.first_scheduled.pop(request_id, None)
+        hits = self._cache_hits.pop(request_id, None)
         if queued is not None and result_ready_ns is not None:
             _, prefill_start_ns = queued
             now = monotonic_ns()
@@ -145,7 +193,28 @@ class SchedulerPrefillLatency(PrefillLatency):
                 now,
                 boundary="engine_result_to_first_token",
             )
-            self.record(request_id, "prefill_total", prefill_start_ns, now)
+            self.record(
+                request_id,
+                "prefill_total",
+                prefill_start_ns,
+                now,
+                **(hits.counts() if hits is not None else {}),
+            )
+
+    def snapshot(self) -> dict[str, Any]:
+        snapshot = super().snapshot()
+        totals: dict[str, int | None] = {field: 0 for field in _CACHE_HIT_FIELDS}
+        for request in snapshot["requests"].values():
+            for prefill in request.get("prefill_total", ()):
+                for field, total in totals.items():
+                    count = prefill.get(field)
+                    totals[field] = (
+                        total + count
+                        if total is not None and count is not None
+                        else None
+                    )
+        snapshot["cache_hit_tokens"] = totals
+        return snapshot
 
     def reset(self) -> None:
         self.requests.clear()
@@ -155,6 +224,7 @@ class SchedulerPrefillLatency(PrefillLatency):
         self.lookup_started.clear()
         self.load_started.clear()
         self.first_scheduled.clear()
+        self._cache_hits.clear()
 
 
 _worker_trace: ContextVar[tuple[PrefillLatency, tuple[str, ...]] | None] = ContextVar(

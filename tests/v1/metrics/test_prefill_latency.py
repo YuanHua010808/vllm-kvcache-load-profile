@@ -47,6 +47,62 @@ def test_reset_discards_requests_that_were_already_in_flight():
     assert set(recorder.snapshot()["requests"]) == {"new"}
 
 
+def test_cache_hits_use_valid_prefix_and_reset_between_runs():
+    recorder = SchedulerPrefillLatency()
+    recorder.enqueue("mixed")
+    recorder.stage_cache_hits("mixed", 256, 384, (384, True))
+    recorder.trim_cache_hits("mixed", 576)
+    recorder.stage_cache_hits("mixed", 576, 0, None)
+    recorder.finish("mixed", 1)
+    recorder.finish("mixed", 1)
+
+    recorder.enqueue("hbm")
+    recorder.stage_cache_hits("hbm", 256, 0, None)
+    recorder.finish("hbm", 1)
+
+    snapshot = recorder.snapshot()
+    mixed = snapshot["requests"]["mixed"]["prefill_total"]
+    assert len(mixed) == 1
+    assert mixed[0]["hbm_hit_tokens"] == 256
+    assert mixed[0]["dram_hit_tokens"] == 128
+    assert mixed[0]["mooncake_hit_tokens"] == 192
+    assert snapshot["cache_hit_tokens"] == {
+        "hbm_hit_tokens": 512,
+        "dram_hit_tokens": 128,
+        "mooncake_hit_tokens": 192,
+    }
+
+    recorder.enqueue("in-flight")
+    recorder.stage_cache_hits("in-flight", 256, 384, (384, True))
+    recorder.reset()
+    recorder.finish("in-flight", 1)
+    assert recorder.snapshot()["cache_hit_tokens"] == {
+        "hbm_hit_tokens": 0,
+        "dram_hit_tokens": 0,
+        "mooncake_hit_tokens": 0,
+    }
+
+
+def test_cache_hits_report_unavailable_attribution():
+    recorder = SchedulerPrefillLatency()
+    recorder.enqueue("legacy")
+    recorder.stage_cache_hits("legacy", 256, 384, None)
+    recorder.finish("legacy", 1)
+    recorder.enqueue("other-l2")
+    recorder.stage_cache_hits("other-l2", 256, 384, (384, False))
+    recorder.finish("other-l2", 1)
+
+    snapshot = recorder.snapshot()
+    other = snapshot["requests"]["other-l2"]["prefill_total"][0]
+    assert other["dram_hit_tokens"] == 128
+    assert other["mooncake_hit_tokens"] is None
+    assert snapshot["cache_hit_tokens"] == {
+        "hbm_hit_tokens": 512,
+        "dram_hit_tokens": None,
+        "mooncake_hit_tokens": None,
+    }
+
+
 def test_cache_lookup_aggregates_attempts_by_source():
     recorder = SchedulerPrefillLatency()
     recorder.enqueue("request")
@@ -116,6 +172,8 @@ def test_prefill_latency_api_reads_and_resets_request_spans():
     recorder = SchedulerPrefillLatency()
     recorder.enqueue("request")
     recorder.check("request")
+    recorder.stage_cache_hits("request", 16, 32, (32, True))
+    recorder.finish("request", 1)
 
     async def prefill_latency(reset: bool = False):
         if reset:
@@ -131,5 +189,10 @@ def test_prefill_latency_api_reads_and_resets_request_spans():
         payload = client.get(url).json()
         span = payload["engines"][0]["requests"]["request"]["waiting"][0]
         assert span["duration_ns"] == span["end_ns"] - span["start_ns"]
+        assert payload["engines"][0]["cache_hit_tokens"] == {
+            "hbm_hit_tokens": 16,
+            "dram_hit_tokens": 16,
+            "mooncake_hit_tokens": 16,
+        }
         assert client.post(f"{url}/reset").json() == {"reset": True}
         assert client.get(url).json()["engines"][0]["requests"] == {}

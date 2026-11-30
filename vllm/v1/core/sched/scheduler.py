@@ -950,6 +950,13 @@ class Scheduler(SchedulerInterface):
                         self.encoder_cache_manager.free(request)
                     break
 
+                if latency is not None and request.num_computed_tokens == 0:
+                    self._stage_prefill_cache_hits(
+                        request,
+                        num_new_local_computed_tokens,
+                        num_external_computed_tokens,
+                    )
+
                 # KVTransfer: the connector uses this info to determine
                 # if a load is needed. Note that
                 # This information is used to determine if a load is
@@ -2457,6 +2464,21 @@ class Scheduler(SchedulerInterface):
             self._request_remaining_blocks(req) for req in self._inflight_prefills
         )
 
+    def _stage_prefill_cache_hits(
+        self, request: Request, local_tokens: int, external_tokens: int
+    ) -> None:
+        latency = self.prefill_latency
+        assert latency is not None
+        request_id = request.request_id
+        if request_id not in latency.queued or request.num_preemptions:
+            return
+
+        if external_tokens > 0 and self.connector is not None:
+            details = self.connector.get_prefill_cache_hit_details(request_id)
+        else:
+            details = None
+        latency.stage_cache_hits(request_id, local_tokens, external_tokens, details)
+
     def _update_waiting_for_remote_kv(self, request: Request) -> None:
         """
         KV Connector: update request state after async recv is finished.
@@ -2489,6 +2511,10 @@ class Scheduler(SchedulerInterface):
             if request.num_computed_tokens == request.num_tokens:
                 request.num_computed_tokens = request.num_tokens - 1
 
+        if self.prefill_latency is not None:
+            self.prefill_latency.trim_cache_hits(
+                request.request_id, request.num_computed_tokens
+            )
         self.finished_recving_kv_req_ids.remove(request.request_id)
 
     def _try_promote_blocked_waiting_request(self, request: Request) -> bool:
@@ -2602,6 +2628,7 @@ class Scheduler(SchedulerInterface):
         # these requests must be rescheduled, but only the first will recompute
         # it. This set tracks blocks already marked for recomputation.
         marked_invalid_block_ids: set[int] = set()
+        latency = self.prefill_latency
         for request in requests:
             is_affected = False
             marked_invalid_block = False
@@ -2621,6 +2648,8 @@ class Scheduler(SchedulerInterface):
                 if block_id not in invalid_block_ids:
                     continue
 
+                if not is_affected and latency is not None:
+                    latency.trim_cache_hits(req_id, idx * self.block_size)
                 is_affected = True
 
                 if block_id in marked_invalid_block_ids:
