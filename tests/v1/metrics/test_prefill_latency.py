@@ -149,6 +149,8 @@ def test_cache_lookup_aggregates_attempts_by_source():
             "later_result_count": 2,
             "later_result_total_ns": 29,
             "mooncake_read_ns": None,
+            "mooncake_batch_query_ns": None,
+            "mooncake_batch_get_ns": None,
         },
     ]
     assert spans["external_lookup_elapsed"] == [
@@ -181,7 +183,13 @@ def test_prefill_latency_api_reads_and_resets_request_spans():
         2,
         source="external",
         matched_tokens=32,
-        mooncake_read_durations_ns=(5_250_000,),
+        mooncake_read_timings_ns=(
+            {
+                "mooncake_read_ns": 5_250_000,
+                "mooncake_batch_query_ns": 250_000,
+                "mooncake_batch_get_ns": 4_750_000,
+            },
+        ),
     )
     recorder.record_cache_lookup("request", 3, 4, source="external", matched_tokens=32)
     recorder.stage_cache_hits("request", 16, 32, (32, True))
@@ -203,6 +211,8 @@ def test_prefill_latency_api_reads_and_resets_request_spans():
         assert span["duration_ns"] == span["end_ns"] - span["start_ns"]
         lookup = payload["engines"][0]["requests"]["request"]["cache_lookup"][0]
         assert lookup["mooncake_read_ns"] == 5_250_000
+        assert lookup["mooncake_batch_query_ns"] == 250_000
+        assert lookup["mooncake_batch_get_ns"] == 4_750_000
         assert payload["engines"][0]["cache_hit_tokens"] == {
             "hbm_hit_tokens": 16,
             "dram_hit_tokens": 16,
@@ -222,7 +232,13 @@ def test_mooncake_duration_keeps_zero_and_marks_incomplete_measurement():
         2,
         source="external",
         matched_tokens=0,
-        mooncake_read_durations_ns=(0,),
+        mooncake_read_timings_ns=(
+            {
+                "mooncake_read_ns": 0,
+                "mooncake_batch_query_ns": 0,
+                "mooncake_batch_get_ns": 0,
+            },
+        ),
     )
     recorder.record_cache_lookup(
         "retry",
@@ -230,26 +246,36 @@ def test_mooncake_duration_keeps_zero_and_marks_incomplete_measurement():
         2,
         source="external",
         matched_tokens=0,
-        mooncake_read_durations_ns=(10, 20),
+        mooncake_read_timings_ns=(
+            {"mooncake_read_ns": 10, "mooncake_batch_query_ns": 2},
+            {"mooncake_read_ns": 20, "mooncake_batch_query_ns": 3},
+        ),
     )
     requests = recorder.snapshot()["requests"]
     assert requests["no-read"]["cache_lookup"][0]["mooncake_read_ns"] == 0
+    assert requests["no-read"]["cache_lookup"][0]["mooncake_batch_get_ns"] == 0
     assert requests["retry"]["cache_lookup"][0]["mooncake_read_ns"] == 30
+    assert requests["retry"]["cache_lookup"][0]["mooncake_batch_query_ns"] == 5
+    assert requests["retry"]["cache_lookup"][0]["mooncake_batch_get_ns"] is None
     recorder.record_cache_lookup(
         "retry",
         3,
         4,
         source="external",
         matched_tokens=0,
-        mooncake_read_durations_ns=(None,),
+        mooncake_read_timings_ns=({"mooncake_read_ns": None},),
     )
     requests = recorder.snapshot()["requests"]
     assert requests["retry"]["cache_lookup"][0]["mooncake_read_ns"] is None
+    assert requests["retry"]["cache_lookup"][0]["mooncake_batch_query_ns"] is None
 
 
 def test_report_displays_mooncake_read_ms_next_to_external_call_sum():
     recorder = SchedulerPrefillLatency()
-    for request_id, durations in (("measured", (5_250_000,)), ("no-read", (0,))):
+    for request_id, total, query, get in (
+        ("measured", 5_250_000, 250_000, 4_750_000),
+        ("no-read", 0, 0, 0),
+    ):
         recorder.enqueue(request_id)
         recorder.record_cache_lookup(
             request_id,
@@ -257,13 +283,25 @@ def test_report_displays_mooncake_read_ms_next_to_external_call_sum():
             1_000_000,
             source="external",
             matched_tokens=32,
-            mooncake_read_durations_ns=durations,
+            mooncake_read_timings_ns=(
+                {
+                    "mooncake_read_ns": total,
+                    "mooncake_batch_query_ns": query,
+                    "mooncake_batch_get_ns": get,
+                },
+            ),
         )
 
     snapshot = recorder.snapshot()
     snapshot["requests"]["legacy"] = {
         "cache_lookup": [
-            {"source": "external", "start_ns": 0, "end_ns": 1, "duration_ns": 1}
+            {
+                "source": "external",
+                "start_ns": 0,
+                "end_ns": 1,
+                "duration_ns": 1,
+                "mooncake_read_ns": 1_500_000,
+            }
         ]
     }
     report = (
@@ -278,7 +316,10 @@ def test_report_displays_mooncake_read_ms_next_to_external_call_sum():
         check=True,
     ).stdout
     lookup = output.split("### Cache lookup (ms)", maxsplit=1)[1]
-    assert "External call sum | Mooncake read (ms) | External first" in lookup
-    assert "| measured | 0 | — | 1 | 1.000 | 5.250 |" in lookup
-    assert "| no-read | 0 | — | 1 | 1.000 | 0.000 |" in lookup
-    assert "| legacy | 0 | — | 1 | 0.000 | — |" in lookup
+    assert (
+        "External call sum | Mooncake read (ms) | Mooncake BatchQuery (ms) | "
+        "Mooncake BatchGet (ms) | External first"
+    ) in lookup
+    assert "| measured | 0 | — | 1 | 1.000 | 5.250 | 0.250 | 4.750 |" in lookup
+    assert "| no-read | 0 | — | 1 | 1.000 | 0.000 | 0.000 | 0.000 |" in lookup
+    assert "| legacy | 0 | — | 1 | 0.000 | 1.500 | — | — |" in lookup

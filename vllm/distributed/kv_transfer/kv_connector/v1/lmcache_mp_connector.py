@@ -808,6 +808,14 @@ class LMCacheMPConnectorUpstream(KVConnectorBase_V1):
         take = getattr(self.scheduler_adapter, "take_mooncake_read_durations_ns", None)
         return () if take is None else take(request_id)
 
+    def take_mooncake_read_timings_ns(
+        self, request_id: str
+    ) -> tuple[dict[str, int | None], ...]:
+        take = getattr(self.scheduler_adapter, "take_mooncake_read_timings_ns", None)
+        if take is None:
+            return super().take_mooncake_read_timings_ns(request_id)
+        return take(request_id)
+
     def get_prefill_cache_hit_details(self, request_id: str) -> tuple[int, bool] | None:
         get_details = getattr(self.scheduler_adapter, "get_lookup_tier_hits", None)
         return None if get_details is None else get_details(request_id)

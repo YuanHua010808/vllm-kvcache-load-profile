@@ -408,14 +408,22 @@ class MultiConnector(KVConnectorBase_V1, SupportsHMA):
     def take_mooncake_read_durations_ns(
         self, request_id: str
     ) -> tuple[int | None, ...]:
+        return tuple(
+            timings.get("mooncake_read_ns")
+            for timings in self.take_mooncake_read_timings_ns(request_id)
+        )
+
+    def take_mooncake_read_timings_ns(
+        self, request_id: str
+    ) -> tuple[dict[str, int | None], ...]:
         results = [
-            durations
+            timings
             for c in self._connectors
-            if (durations := c.take_mooncake_read_durations_ns(request_id))
+            if (timings := c.take_mooncake_read_timings_ns(request_id))
         ]
         if len(results) > 1:
             # Independent connectors can prefetch concurrently.
-            return (None,)
+            return ({"mooncake_read_ns": None},)
         return results[0] if results else ()
 
     def update_state_after_alloc(

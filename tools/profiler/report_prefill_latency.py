@@ -135,6 +135,8 @@ def lookup_summary(spans: dict[str, Any]) -> tuple[object, ...]:
         external_calls,
         ms(external_call_ns if external else None),
         ms(external_summary.get("mooncake_read_ns")),
+        ms(external_summary.get("mooncake_batch_query_ns")),
+        ms(external_summary.get("mooncake_batch_get_ns")),
         ms(elapsed(first_call_ns, last_call_end_ns)),
         sum(
             lookup.get("pending_count", lookup.get("matched_tokens") is None)
@@ -293,6 +295,8 @@ def print_report(snapshot: dict[str, Any], details: bool, partial: bool) -> None
                 "External calls",
                 "External call sum",
                 "Mooncake read (ms)",
+                "Mooncake BatchQuery (ms)",
+                "Mooncake BatchGet (ms)",
                 "External first → last span",
                 "Pending",
                 "Calls after first result",

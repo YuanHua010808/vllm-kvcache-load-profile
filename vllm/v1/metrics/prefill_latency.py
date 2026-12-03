@@ -44,6 +44,11 @@ class PrefillLatency:
 
 
 _CACHE_HIT_FIELDS = ("hbm_hit_tokens", "dram_hit_tokens", "mooncake_hit_tokens")
+_MOONCAKE_TIMING_FIELDS = (
+    "mooncake_read_ns",
+    "mooncake_batch_query_ns",
+    "mooncake_batch_get_ns",
+)
 
 
 @dataclass
@@ -116,7 +121,7 @@ class SchedulerPrefillLatency(PrefillLatency):
         *,
         source: Literal["local", "external"],
         matched_tokens: int | None = None,
-        mooncake_read_durations_ns: tuple[int | None, ...] = (),
+        mooncake_read_timings_ns: tuple[dict[str, int | None], ...] = (),
     ) -> None:
         """Aggregate call timings and newly completed Mooncake prefetches."""
         lookups = self.requests[request_id].setdefault("cache_lookup", [])
@@ -138,13 +143,15 @@ class SchedulerPrefillLatency(PrefillLatency):
         lookup["total_call_ns"] += end - start
 
         if source == "external":
-            for duration in mooncake_read_durations_ns:
-                total = lookup.get("mooncake_read_ns", 0)
-                lookup["mooncake_read_ns"] = (
-                    total + duration
-                    if total is not None and duration is not None
-                    else None
-                )
+            for timings in mooncake_read_timings_ns:
+                for field in _MOONCAKE_TIMING_FIELDS:
+                    duration = timings.get(field)
+                    total = lookup.get(field, 0)
+                    lookup[field] = (
+                        total + duration
+                        if total is not None and duration is not None
+                        else None
+                    )
             lookup["matched_tokens"] = matched_tokens
             lookup["pending_count"] = lookup.get("pending_count", 0)
             if matched_tokens is None:
@@ -215,7 +222,8 @@ class SchedulerPrefillLatency(PrefillLatency):
         for request in snapshot["requests"].values():
             for lookup in request.get("cache_lookup", ()):
                 if lookup["source"] == "external":
-                    lookup.setdefault("mooncake_read_ns", None)
+                    for field in _MOONCAKE_TIMING_FIELDS:
+                        lookup.setdefault(field, None)
             for prefill in request.get("prefill_total", ()):
                 for field, total in totals.items():
                     count = prefill.get(field)
