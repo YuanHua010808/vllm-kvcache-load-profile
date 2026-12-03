@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -146,6 +148,7 @@ def test_cache_lookup_aggregates_attempts_by_source():
             "first_result_call": 2,
             "later_result_count": 2,
             "later_result_total_ns": 29,
+            "mooncake_read_ns": None,
         },
     ]
     assert spans["external_lookup_elapsed"] == [
@@ -172,6 +175,15 @@ def test_prefill_latency_api_reads_and_resets_request_spans():
     recorder = SchedulerPrefillLatency()
     recorder.enqueue("request")
     recorder.check("request")
+    recorder.record_cache_lookup(
+        "request",
+        1,
+        2,
+        source="external",
+        matched_tokens=32,
+        mooncake_read_durations_ns=(5_250_000,),
+    )
+    recorder.record_cache_lookup("request", 3, 4, source="external", matched_tokens=32)
     recorder.stage_cache_hits("request", 16, 32, (32, True))
     recorder.finish("request", 1)
 
@@ -189,6 +201,8 @@ def test_prefill_latency_api_reads_and_resets_request_spans():
         payload = client.get(url).json()
         span = payload["engines"][0]["requests"]["request"]["waiting"][0]
         assert span["duration_ns"] == span["end_ns"] - span["start_ns"]
+        lookup = payload["engines"][0]["requests"]["request"]["cache_lookup"][0]
+        assert lookup["mooncake_read_ns"] == 5_250_000
         assert payload["engines"][0]["cache_hit_tokens"] == {
             "hbm_hit_tokens": 16,
             "dram_hit_tokens": 16,
@@ -196,3 +210,75 @@ def test_prefill_latency_api_reads_and_resets_request_spans():
         }
         assert client.post(f"{url}/reset").json() == {"reset": True}
         assert client.get(url).json()["engines"][0]["requests"] == {}
+
+
+def test_mooncake_duration_keeps_zero_and_marks_incomplete_measurement():
+    recorder = SchedulerPrefillLatency()
+    recorder.enqueue("no-read")
+    recorder.enqueue("retry")
+    recorder.record_cache_lookup(
+        "no-read",
+        1,
+        2,
+        source="external",
+        matched_tokens=0,
+        mooncake_read_durations_ns=(0,),
+    )
+    recorder.record_cache_lookup(
+        "retry",
+        1,
+        2,
+        source="external",
+        matched_tokens=0,
+        mooncake_read_durations_ns=(10, 20),
+    )
+    requests = recorder.snapshot()["requests"]
+    assert requests["no-read"]["cache_lookup"][0]["mooncake_read_ns"] == 0
+    assert requests["retry"]["cache_lookup"][0]["mooncake_read_ns"] == 30
+    recorder.record_cache_lookup(
+        "retry",
+        3,
+        4,
+        source="external",
+        matched_tokens=0,
+        mooncake_read_durations_ns=(None,),
+    )
+    requests = recorder.snapshot()["requests"]
+    assert requests["retry"]["cache_lookup"][0]["mooncake_read_ns"] is None
+
+
+def test_report_displays_mooncake_read_ms_next_to_external_call_sum():
+    recorder = SchedulerPrefillLatency()
+    for request_id, durations in (("measured", (5_250_000,)), ("no-read", (0,))):
+        recorder.enqueue(request_id)
+        recorder.record_cache_lookup(
+            request_id,
+            0,
+            1_000_000,
+            source="external",
+            matched_tokens=32,
+            mooncake_read_durations_ns=durations,
+        )
+
+    snapshot = recorder.snapshot()
+    snapshot["requests"]["legacy"] = {
+        "cache_lookup": [
+            {"source": "external", "start_ns": 0, "end_ns": 1, "duration_ns": 1}
+        ]
+    }
+    report = (
+        Path(__file__).resolve().parents[3] / "tools/profiler/report_prefill_latency.py"
+    )
+    output = subprocess.run(
+        [sys.executable, str(report), "-"],
+        input=json.dumps({"engines": [snapshot]}),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout
+    lookup = output.split("### Cache lookup (ms)", maxsplit=1)[1]
+    assert "External call sum | Mooncake read (ms) | External first" in lookup
+    assert "| measured | 0 | — | 1 | 1.000 | 5.250 |" in lookup
+    assert "| no-read | 0 | — | 1 | 1.000 | 0.000 |" in lookup
+    assert "| legacy | 0 | — | 1 | 0.000 | — |" in lookup

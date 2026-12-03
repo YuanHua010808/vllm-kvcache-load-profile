@@ -485,6 +485,12 @@ class KVConnectorBase_V1(ABC):
         """
         pass
 
+    def take_mooncake_read_durations_ns(
+        self, request_id: str
+    ) -> tuple[int | None, ...]:
+        """Consume new GET durations, with None for an unmeasured prefetch."""
+        return ()
+
     def get_prefill_cache_hit_details(self, request_id: str) -> tuple[int, bool] | None:
         """Return the DRAM prefix length and whether the L2 hits are Mooncake's.
 

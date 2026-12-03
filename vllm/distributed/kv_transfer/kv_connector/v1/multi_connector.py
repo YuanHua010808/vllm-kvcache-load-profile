@@ -405,6 +405,19 @@ class MultiConnector(KVConnectorBase_V1, SupportsHMA):
             return None
         return self._connectors[chosen].get_prefill_cache_hit_details(request_id)
 
+    def take_mooncake_read_durations_ns(
+        self, request_id: str
+    ) -> tuple[int | None, ...]:
+        results = [
+            durations
+            for c in self._connectors
+            if (durations := c.take_mooncake_read_durations_ns(request_id))
+        ]
+        if len(results) > 1:
+            # Independent connectors can prefetch concurrently.
+            return (None,)
+        return results[0] if results else ()
+
     def update_state_after_alloc(
         self, request: "Request", blocks: "KVCacheBlocks", num_external_tokens: int
     ):

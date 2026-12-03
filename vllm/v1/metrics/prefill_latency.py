@@ -116,8 +116,9 @@ class SchedulerPrefillLatency(PrefillLatency):
         *,
         source: Literal["local", "external"],
         matched_tokens: int | None = None,
+        mooncake_read_durations_ns: tuple[int | None, ...] = (),
     ) -> None:
-        """Aggregate calls by source while preserving the first-to-last span."""
+        """Aggregate call timings and newly completed Mooncake prefetches."""
         lookups = self.requests[request_id].setdefault("cache_lookup", [])
         for lookup in lookups:
             if lookup["source"] == source:
@@ -137,6 +138,13 @@ class SchedulerPrefillLatency(PrefillLatency):
         lookup["total_call_ns"] += end - start
 
         if source == "external":
+            for duration in mooncake_read_durations_ns:
+                total = lookup.get("mooncake_read_ns", 0)
+                lookup["mooncake_read_ns"] = (
+                    total + duration
+                    if total is not None and duration is not None
+                    else None
+                )
             lookup["matched_tokens"] = matched_tokens
             lookup["pending_count"] = lookup.get("pending_count", 0)
             if matched_tokens is None:
@@ -205,6 +213,9 @@ class SchedulerPrefillLatency(PrefillLatency):
         snapshot = super().snapshot()
         totals: dict[str, int | None] = {field: 0 for field in _CACHE_HIT_FIELDS}
         for request in snapshot["requests"].values():
+            for lookup in request.get("cache_lookup", ()):
+                if lookup["source"] == "external":
+                    lookup.setdefault("mooncake_read_ns", None)
             for prefill in request.get("prefill_total", ()):
                 for field, total in totals.items():
                     count = prefill.get(field)
