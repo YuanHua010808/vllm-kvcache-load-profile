@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import itertools
+import json
+import os
 import time
 from collections import defaultdict, deque
 from collections.abc import Iterable
 from dataclasses import replace
+from socket import gethostname
 from typing import Any
 
 from vllm import envs
@@ -2580,13 +2583,30 @@ class Scheduler(SchedulerInterface):
                 if self.prefill_latency is not None:
                     start = self.prefill_latency.load_started.pop(req_id, None)
                     if start is not None:
+                        end = time.monotonic_ns()
                         self.prefill_latency.record(
                             req_id,
                             "load_cache",
                             start,
-                            time.monotonic_ns(),
+                            end,
                             boundary="scheduler_wait_for_remote_kv",
                             failed=req_id in self.failed_recving_kv_req_ids,
+                        )
+                        logger.info(
+                            "KV_LOAD_PROFILE %s",
+                            json.dumps(
+                                {
+                                    "stage": "scheduler_receive_done",
+                                    "ts_ns": end,
+                                    "host": gethostname(),
+                                    "pid": os.getpid(),
+                                    "request_id": req_id,
+                                    "remote_wait_start_ns": start,
+                                    "success": req_id
+                                    not in self.failed_recving_kv_req_ids,
+                                },
+                                separators=(",", ":"),
+                            ),
                         )
                 self.finished_recving_kv_req_ids.add(req_id)
             else:
